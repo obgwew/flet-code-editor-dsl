@@ -119,27 +119,43 @@ class _RxLine {
 class RegexHighlighter implements CodeHighlighter {
   final RegexSpec spec;
   final bool showErrors;
+  final bool lineErrorBackground;
+  final Color errorBackgroundColor;
   final Map<String, _RxLine> _cache = {};
   final Map<Color, TextStyle> _styles = {};
   final Map<Color?, TextStyle> _errStyles = {};
 
-  RegexHighlighter(this.spec, {this.showErrors = true});
+  RegexHighlighter(
+    this.spec, {
+    this.showErrors = true,
+    this.lineErrorBackground = false,
+    this.errorBackgroundColor = const Color(0x55F44747),
+  });
 
   TextStyle _style(Color c) =>
       _styles.putIfAbsent(c, () => TextStyle(color: c));
 
   TextStyle _errorStyle(Color? base) => _errStyles.putIfAbsent(
-    base,
-    () => TextStyle(
-      color: base,
-      decoration: TextDecoration.underline,
-      decorationColor: spec.errorColor,
-      decorationStyle: spec.wavy
-          ? TextDecorationStyle.wavy
-          : TextDecorationStyle.solid,
-      decorationThickness: 1.5,
-    ),
-  );
+        base,
+        () => TextStyle(
+          color: base,
+          decoration: TextDecoration.underline,
+          decorationColor: spec.errorColor,
+          decorationStyle:
+              spec.wavy ? TextDecorationStyle.wavy : TextDecorationStyle.solid,
+          decorationThickness: 1.5,
+        ),
+      );
+
+  @override
+  Set<int> errorLineIndexes(CodeLines lines) {
+    if (!showErrors || spec.errors.isEmpty) return const <int>{};
+    final result = <int>{};
+    for (var i = 0; i < lines.length; i++) {
+      if (_lex(lines[i].text).errors.isNotEmpty) result.add(i);
+    }
+    return result;
+  }
 
   _RxLine _lex(String line) {
     final hit = _cache[line];
@@ -211,7 +227,11 @@ class RegexHighlighter implements CodeHighlighter {
         out.add(
           TextSpan(
             text: text.substring(s, e),
-            style: bad ? _errorStyle(t.color) : base,
+            style: lineErrorBackground
+                ? (base ?? const TextStyle()).copyWith(
+                    backgroundColor: errorBackgroundColor,
+                  )
+                : (bad ? _errorStyle(t.color) : base),
           ),
         );
       }

@@ -1,11 +1,14 @@
 from flet_code_editor_dsl.flet_code_editor_dsl import (
     DEFAULT_SELECTION_MENU_ITEMS,
     DEFAULT_TOOLBAR_ITEMS,
+    AutocompleteItem,
     EditorRegex,
     EditorTokens,
+    ErrorDisplayMode,
     ErrorPattern,
     HighlightRule,
     ScrollMode,
+    ToolbarInput,
     ToolbarPosition,
     VerticalMode,
 )
@@ -28,7 +31,8 @@ FletCodeField = EditorRegex
 
 __all__ = [
     "EditorRegex", "EditorTokens",
-    "HighlightRule", "ErrorPattern",
+    "HighlightRule", "ErrorPattern", "AutocompleteItem", "ToolbarInput",
+    "ErrorDisplayMode",
     "VerticalMode", "ScrollMode", "ToolbarPosition",
     "DEFAULT_TOOLBAR_ITEMS", "DEFAULT_SELECTION_MENU_ITEMS",
     "Language", "WordGroup", "StringRule", "BlockComment", "Sigil",

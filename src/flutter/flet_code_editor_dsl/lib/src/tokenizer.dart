@@ -158,17 +158,16 @@ class CodeLanguage {
 
   /// Style of an erroneous range: the token color plus a red underline.
   TextStyle errorStyle(Color? base) => _errStyles.putIfAbsent(base, () {
-    final e = errors!;
-    return TextStyle(
-      color: base,
-      decoration: TextDecoration.underline,
-      decorationColor: e.color,
-      decorationStyle: e.wavy
-          ? TextDecorationStyle.wavy
-          : TextDecorationStyle.solid,
-      decorationThickness: 1.5,
-    );
-  });
+        final e = errors!;
+        return TextStyle(
+          color: base,
+          decoration: TextDecoration.underline,
+          decorationColor: e.color,
+          decorationStyle:
+              e.wavy ? TextDecorationStyle.wavy : TextDecorationStyle.solid,
+          decorationThickness: 1.5,
+        );
+      });
 
   factory CodeLanguage.fromJson(Map<String, dynamic> j) {
     Color? col(dynamic v) => parseHexColor(v?.toString());
@@ -318,7 +317,11 @@ class CodeLanguage {
     var seg = segStart;
     final esc = r.escape;
     while (i < n) {
-      if (esc != null && line.startsWith(esc, i)) {
+      // When the escape equals the closer (SQL: 'it''s'), only a doubled
+      // closer is an escape; a single one ends the string.
+      if (esc != null &&
+          line.startsWith(esc, i) &&
+          (esc != r.close || line.startsWith(r.close, i + esc.length))) {
         add(seg, i, cString);
         final end = (i + esc.length + 1) > n ? n : (i + esc.length + 1);
         add(i, end, cEscape ?? cString);
@@ -495,8 +498,8 @@ class CodeLanguage {
               (isHexLit
                   ? _isHex(c)
                   : isBinLit
-                  ? (c == 48 || c == 49)
-                  : (c >= 48 && c <= 55));
+                      ? (c == 48 || c == 49)
+                      : (c >= 48 && c <= 55));
           while (e < n && digitOk(line.codeUnitAt(e))) {
             e++;
           }
@@ -546,8 +549,8 @@ class CodeLanguage {
         var color = wordColor;
         if (color == null) {
           var k = e;
-          while (k < n &&
-              (line.codeUnitAt(k) == 32 || line.codeUnitAt(k) == 9)) {
+          while (
+              k < n && (line.codeUnitAt(k) == 32 || line.codeUnitAt(k) == 9)) {
             k++;
           }
           final isCall = k < n && line.codeUnitAt(k) == 40;
@@ -634,6 +637,7 @@ class _Cached {
 /// Common interface of the two highlighting engines (tokenizer / regex).
 abstract class CodeHighlighter {
   void onLinesChanged(CodeLines lines, {bool currentLineOnly = false});
+  Set<int> errorLineIndexes(CodeLines lines);
   TextSpan build(
     CodeLines lines,
     int index,
@@ -650,10 +654,17 @@ abstract class CodeHighlighter {
 class LineHighlighter implements CodeHighlighter {
   final CodeLanguage language;
   final bool showErrors;
+  final bool lineErrorBackground;
+  final Color errorBackgroundColor;
   final Map<int, _Cached> _cache = {};
   int _validThrough = 0; // lines [0, _validThrough) have a consistent chain
 
-  LineHighlighter(this.language, {this.showErrors = true});
+  LineHighlighter(
+    this.language, {
+    this.showErrors = true,
+    this.lineErrorBackground = false,
+    this.errorBackgroundColor = const Color(0x55F44747),
+  });
 
   /// Call whenever the editor content changes.
   @override
@@ -686,6 +697,17 @@ class LineHighlighter implements CodeHighlighter {
     final e = _Cached(text, startState, r.endState, r.tokens, r.errors);
     _cache[i] = e;
     return e;
+  }
+
+  @override
+  Set<int> errorLineIndexes(CodeLines lines) {
+    if (!showErrors || language.errors == null) return const <int>{};
+    final result = <int>{};
+    for (var i = 0; i < lines.length; i++) {
+      final cached = _lex(i, lines[i].text, _startState(lines, i));
+      if (cached.errors.isNotEmpty) result.add(i);
+    }
+    return result;
   }
 
   int _startState(CodeLines lines, int i) {
@@ -727,12 +749,12 @@ class LineHighlighter implements CodeHighlighter {
         final s = pts[k];
         final e = pts[k + 1];
         final bad = errs.any((er) => s >= er.start && e <= er.end);
-        out.add(
-          TextSpan(
-            text: text.substring(s, e),
-            style: bad ? language.errorStyle(t.color) : base,
-          ),
-        );
+        final style = lineErrorBackground
+            ? (base ?? const TextStyle()).copyWith(
+                backgroundColor: errorBackgroundColor,
+              )
+            : (bad ? language.errorStyle(t.color) : base);
+        out.add(TextSpan(text: text.substring(s, e), style: style));
       }
     }
     return out;
@@ -759,9 +781,8 @@ class LineHighlighter implements CodeHighlighter {
       _validThrough = index + 1;
     }
 
-    final errs = (showErrors && language.errors != null)
-        ? e.errors
-        : const <LexError>[];
+    final errs =
+        (showErrors && language.errors != null) ? e.errors : const <LexError>[];
     final children = <TextSpan>[
       ..._spans(text, e.tokens, errs),
       if (trailingNewline) const TextSpan(text: "\n"),

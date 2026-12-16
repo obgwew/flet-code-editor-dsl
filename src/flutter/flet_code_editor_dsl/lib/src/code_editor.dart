@@ -22,6 +22,7 @@ import 'package:flet/flet.dart';
 import 'package:re_editor/re_editor.dart';
 
 import 'completion.dart';
+import 'material_compat.dart';
 import 'regex_highlighter.dart';
 import 'tokenizer.dart';
 
@@ -176,9 +177,7 @@ class _ScrollHandoffCoordinator {
     );
     drag.end(
       DragEndDetails(
-        velocity: Velocity(
-          pixelsPerSecond: Offset(0, pointerVelocity),
-        ),
+        velocity: Velocity(pixelsPerSecond: Offset(0, pointerVelocity)),
         primaryVelocity: pointerVelocity,
         globalPosition: _globalPosition,
       ),
@@ -257,6 +256,36 @@ const List<String> _defaultSelectionMenu = [
   "select_all",
 ];
 
+class _ErrorLineGutterPainter extends CustomPainter {
+  final CodeIndicatorValueNotifier notifier;
+  final Set<int> errorLines;
+  final Color color;
+  _ErrorLineGutterPainter(this.notifier, this.errorLines, this.color)
+      : super(repaint: notifier);
+
+  @override
+  void paint(Canvas canvas, Size size) {
+    final value = notifier.value;
+    if (value == null || errorLines.isEmpty) return;
+    final paint = Paint()..color = color;
+    for (final paragraph in value.paragraphs) {
+      if (errorLines.contains(paragraph.index)) {
+        canvas.drawRect(
+          Rect.fromLTWH(0, paragraph.top, size.width, paragraph.height),
+          paint,
+        );
+      }
+    }
+  }
+
+  @override
+  bool shouldRepaint(covariant _ErrorLineGutterPainter old) =>
+      old.notifier != notifier ||
+      old.color != color ||
+      old.errorLines.length != errorLines.length ||
+      !old.errorLines.containsAll(errorLines);
+}
+
 class _FletEditorControlState extends State<FletEditorControl>
     with WidgetsBindingObserver {
   late final CodeLineEditingController _controller;
@@ -273,7 +302,10 @@ class _FletEditorControlState extends State<FletEditorControl>
 
   String _propValue = "";
   String _lastSent = "";
+  String _previousEditorText = "";
   final Map<String, int> _recentSuggestions = <String, int>{};
+  // Auto-inserted closers not yet typed over: (line, text from closer to EOL).
+  final List<(int, String)> _autoClosed = [];
 
   // Language / feature state.
   String _sig = "";
@@ -290,6 +322,7 @@ class _FletEditorControlState extends State<FletEditorControl>
 
   // Mobile helpers.
   bool _selectMode = false; // cursor pad / arrows extend the selection
+  bool _toolbarDismissed = false;
   Timer? _lpTimer;
   Offset? _down;
   int? _pointer;
@@ -307,6 +340,21 @@ class _FletEditorControlState extends State<FletEditorControl>
     required VoidCallback onDismiss,
     required VoidCallback onRefresh,
   }) {
+    // Built in an overlay, outside the editor's own Material scope.
+    return EditorMaterialScope(
+      brightness: _hostBrightness,
+      child: Builder(
+        builder: (context) => _menuItems(context, anchors, controller, onDismiss),
+      ),
+    );
+  }
+
+  Widget _menuItems(
+    BuildContext context,
+    TextSelectionToolbarAnchors anchors,
+    CodeLineEditingController controller,
+    VoidCallback onDismiss,
+  ) {
     final readOnly = widget.control.getBool("read_only", false)!;
     final raw = widget.control.get("selection_menu_items");
     final ids = raw is List
@@ -386,6 +434,7 @@ class _FletEditorControlState extends State<FletEditorControl>
     );
     _propValue = widget.control.getString("value", "")!;
     _lastSent = _propValue;
+    _previousEditorText = _propValue;
     _controller = CodeLineEditingController(spanBuilder: _spanBuilder);
     if (_propValue.isNotEmpty) {
       _controller.text = _propValue;
@@ -465,15 +514,18 @@ class _FletEditorControlState extends State<FletEditorControl>
       final overlay = Overlay.maybeOf(context, rootOverlay: true);
       if (overlay == null) return;
       final entry = OverlayEntry(
-        builder: (overlayContext) {
+        builder: (_) {
           final words = _completionCandidates();
           if (words.isEmpty) return const SizedBox.shrink();
-          final theme = Theme.of(overlayContext);
           return Positioned(
             left: 0,
             right: 0,
             bottom: _keyboardInset,
-            child: SafeArea(
+            child: EditorMaterialScope(
+              brightness: _hostBrightness,
+              child: Builder(builder: (overlayContext) {
+                final theme = Theme.of(overlayContext);
+                return SafeArea(
               left: false,
               right: false,
               top: false,
@@ -519,6 +571,8 @@ class _FletEditorControlState extends State<FletEditorControl>
                   ),
                 ),
               ),
+            );
+              }),
             ),
           );
         },
@@ -662,6 +716,11 @@ class _FletEditorControlState extends State<FletEditorControl>
 
   void _handleChanged(CodeLineEditingValue value) {
     final text = _controller.text;
+    final previousText = _previousEditorText;
+    _previousEditorText = text;
+    if (widget.control.getBool("auto_brackets", false)!) {
+      _insertAutoBracket(previousText, text);
+    }
     if (widget.control.getBool("autocomplete", true)!) {
       final sel = _controller.selection;
       if (sel.isCollapsed &&
@@ -672,9 +731,12 @@ class _FletEditorControlState extends State<FletEditorControl>
         if (offset > 0 &&
             (line[offset - 1] == ' ' || line[offset - 1] == '\t')) {
           final left = line.substring(0, offset - 1).trimRight();
-          final word =
-              RegExp(r'[A-Za-z_][A-Za-z0-9_]*$').firstMatch(left)?.group(0);
-          if (word != null &&
+          final word = completionPrefixAt(
+            left,
+            left.length,
+            extra: _identifierExtra,
+          );
+          if (word.isNotEmpty &&
               widget.control.getBool("remember_suggestions", true)!) {
             _recentSuggestions[word] = (_recentSuggestions[word] ?? 0) + 1;
           }
@@ -697,6 +759,70 @@ class _FletEditorControlState extends State<FletEditorControl>
     });
   }
 
+  void _insertAutoBracket(String previousText, String currentText) {
+    final selection = _controller.selection;
+    if (!selection.isCollapsed ||
+        selection.extentIndex < 0 ||
+        selection.extentIndex >= _controller.codeLines.length) return;
+    final index = selection.extentIndex;
+    final line = _controller.codeLines[index].text;
+    final offset = selection.extentOffset.clamp(0, line.length).toInt();
+    var globalOffset = offset;
+    for (var prior = 0; prior < index; prior++) {
+      globalOffset += _controller.codeLines[prior].text.length + 1;
+    }
+    if (currentText.length == previousText.length + 1 &&
+        offset > 0 &&
+        offset < line.length) {
+      final typed = line[offset - 1];
+      final pending = (index, line.substring(offset));
+      if (isAutoCloser(typed) &&
+          line[offset] == typed &&
+          _autoClosed.isNotEmpty &&
+          _autoClosed.last == pending) {
+        _autoClosed.removeLast();
+        _controller.replaceSelection(
+          "",
+          CodeLineSelection(
+            baseIndex: index,
+            baseOffset: offset,
+            extentIndex: index,
+            extentOffset: offset + 1,
+          ),
+        );
+        return;
+      }
+    }
+    final closer = autoBracketCloser(
+      previousText: previousText,
+      currentText: currentText,
+      caret: globalOffset,
+    );
+    if (closer == null) return;
+    if (offset < line.length && line[offset] == closer) return;
+    _controller.replaceSelection(
+      closer,
+      CodeLineSelection.collapsed(index: index, offset: offset),
+    );
+    _controller.selection = CodeLineSelection.collapsed(
+      index: index,
+      offset: offset,
+    );
+    if (_autoClosed.length >= 50) _autoClosed.removeAt(0);
+    _autoClosed.add((index, _controller.codeLines[index].text.substring(offset)));
+  }
+
+  // identifier_extra of the language, minus the autocomplete trigger.
+  String get _identifierExtra {
+    final codes = widget.regexMode ? null : _language?.identExtra;
+    if (codes == null || codes.isEmpty) return "";
+    final trigger = widget.control.getString("autocomplete_trigger", "")!;
+    return String.fromCharCodes(codes)
+        .split("")
+        .where((c) => !trigger.contains(c))
+        .join();
+  }
+
   String _completionPrefix() {
     final s = _controller.selection;
     if (!s.isCollapsed ||
@@ -704,7 +830,7 @@ class _FletEditorControlState extends State<FletEditorControl>
         s.extentIndex >= _controller.codeLines.length) return "";
     final line = _controller.codeLines[s.extentIndex].text;
     final end = s.extentOffset.clamp(0, line.length).toInt();
-    return completionPrefixAt(line, end);
+    return completionPrefixAt(line, end, extra: _identifierExtra);
   }
 
   bool _completionHasTrigger(String trigger) {
@@ -727,22 +853,49 @@ class _FletEditorControlState extends State<FletEditorControl>
   }
 
   List<String> _completionCandidates() {
-    if (!widget.control.getBool("autocomplete", true)!) return const [];
+    if (!widget.control.getBool("autocomplete", true)! ||
+        widget.control.getBool("read_only", false)!) return const [];
     final prefix = _completionPrefix();
     final trigger = widget.control.getString("autocomplete_trigger", "")!;
     final hasTrigger = trigger.isNotEmpty && _completionHasTrigger(trigger);
     if (prefix.isEmpty || (trigger.isNotEmpty && !hasTrigger)) return const [];
     final raw = widget.control.get("autocomplete_words");
-    final words = raw is List ? raw.map((w) => w.toString()) : const <String>[];
-    return completionCandidates(
+    if (raw is! List) return const [];
+    final plain = <String>[];
+    final structured = <Map<String, String>>[];
+    for (final item in raw) {
+      if (item is Map) {
+        final label = item['label']?.toString() ?? '';
+        final insertText = item['insert_text']?.toString() ?? label;
+        if (label.isNotEmpty)
+          structured.add({'label': label, 'insert': insertText});
+      } else {
+        plain.add(item.toString());
+      }
+    }
+    final candidates = completionCandidates(
       prefix: prefix,
-      words: words,
+      words: plain,
       trigger: hasTrigger ? trigger : "",
       recent: _recentSuggestions,
     );
+    for (final item in structured) {
+      final label = item['label']!;
+      final comparable = hasTrigger && label.startsWith(trigger)
+          ? label.substring(trigger.length)
+          : label;
+      if (comparable.toLowerCase().startsWith(prefix.toLowerCase()) &&
+          comparable.toLowerCase() != prefix.toLowerCase()) {
+        candidates.add(
+          hasTrigger && !label.startsWith(trigger) ? '$trigger$label' : label,
+        );
+      }
+    }
+    return candidates.toSet().toList();
   }
 
   void _acceptCompletion(String word) {
+    if (widget.control.getBool("read_only", false)!) return;
     final selection = _controller.selection;
     final index = selection.extentIndex;
     if (!selection.isCollapsed ||
@@ -752,7 +905,7 @@ class _FletEditorControlState extends State<FletEditorControl>
     }
     final line = _controller.codeLines[index].text;
     final end = selection.extentOffset.clamp(0, line.length).toInt();
-    final prefix = completionPrefixAt(line, end);
+    final prefix = completionPrefixAt(line, end, extra: _identifierExtra);
     if (prefix.isEmpty) return;
 
     final trigger = widget.control.getString("autocomplete_trigger", "")!;
@@ -762,11 +915,27 @@ class _FletEditorControlState extends State<FletEditorControl>
       prefix: prefix,
       trigger: trigger,
     );
-    final insertion = completionInsertion(
+    var insertion = completionInsertion(
       suggestion: word,
       trigger: trigger,
       hasTrigger: hasTrigger,
     );
+    final rawWords = widget.control.get("autocomplete_words");
+    if (rawWords is List) {
+      for (final item in rawWords) {
+        if (item is! Map) continue;
+        final label = item['label']?.toString() ?? '';
+        final comparable = hasTrigger && label.startsWith(trigger)
+            ? label.substring(trigger.length)
+            : label;
+        final shownLabel =
+            hasTrigger && !label.startsWith(trigger) ? '$trigger$label' : label;
+        if (shownLabel == word || comparable == insertion) {
+          insertion = item['insert_text']?.toString() ?? label;
+          break;
+        }
+      }
+    }
     final start = end - prefix.length;
 
     // Pass the exact range into re_editor in one operation. Updating the
@@ -837,6 +1006,7 @@ class _FletEditorControlState extends State<FletEditorControl>
   Future<void> _paste() async {
     if (widget.control.getBool("read_only", false)!) return;
     final data = await Clipboard.getData(Clipboard.kTextPlain);
+    if (!mounted) return;
     var t = data?.text;
     if (t == null || t.isEmpty) return;
     t = t
@@ -1037,57 +1207,163 @@ class _FletEditorControlState extends State<FletEditorControl>
   // ------------------------------------------------------------------
   Widget _buildToolbar({
     required List<String> items,
+    required List<String> arrowItems,
+    required String arrowPosition,
+    required List<dynamic> inputs,
+    required List<String> completions,
+    required bool showCompletion,
     required bool pad,
+    required bool showExit,
+    required String exitPosition,
+    required double buttonSize,
+    required double toolbarHeight,
     required Color bg,
     required Color fg,
   }) {
+    final arrowSet = arrowItems.toSet();
     final buttons = <Widget>[];
+    final arrows = <Widget>[];
     for (final id in items) {
       final icon = _toolbarIcons[id];
       if (icon == null) continue;
-      final active = id == "select_mode" && _selectMode;
-      buttons.add(
-        InkResponse(
-          onTap: () => _act(id),
-          radius: 22,
-          child: Container(
-            width: 44,
-            height: 44,
-            alignment: Alignment.center,
-            decoration: active
-                ? BoxDecoration(
-                    color: fg.withValues(alpha: 0.18),
-                    borderRadius: BorderRadius.circular(8),
-                  )
-                : null,
-            child: Icon(icon, size: 22, color: fg),
+      final button = InkResponse(
+        onTap: () => _act(id),
+        radius: buttonSize * 0.5,
+        child: SizedBox(
+          width: buttonSize,
+          height: toolbarHeight,
+          child: Center(
+            child: Icon(icon, size: buttonSize * 0.5, color: fg),
           ),
         ),
       );
+      if (arrowSet.contains(id)) {
+        arrows.add(button);
+      } else {
+        buttons.add(button);
+      }
     }
-    return ExcludeFocus(
-      child: Material(
-        color: bg,
-        child: SizedBox(
-          height: 44,
-          child: Row(
-            children: [
-              if (pad) _CursorPad(color: fg, onStep: _step),
-              Expanded(
-                child: ListView(
-                  scrollDirection: Axis.horizontal,
-                  children: buttons,
+    final fields = <Widget>[];
+    for (final raw in inputs) {
+      if (raw is! Map) continue;
+      final key = raw['key']?.toString() ?? '';
+      if (key.isEmpty) continue;
+      final widthRaw = raw['width'];
+      final heightRaw = raw['height'];
+      final width = widthRaw is num
+          ? widthRaw.toDouble().clamp(48.0, 600.0).toDouble()
+          : 120.0;
+      final height = heightRaw is num
+          ? heightRaw.toDouble().clamp(24.0, toolbarHeight).toDouble()
+          : toolbarHeight - 8;
+      final fieldFg = parseHexColor(raw['color']?.toString()) ?? fg;
+      final fieldBg = parseHexColor(raw['background_color']?.toString()) ?? bg;
+      final label = raw['label']?.toString() ?? '';
+      final placeholder = raw['placeholder']?.toString() ?? '';
+      final initial = raw['initial_value']?.toString() ?? '';
+      final expanded = raw['expand'] == true;
+      final input = SizedBox(
+        width: expanded ? width.clamp(160.0, 320.0).toDouble() : width,
+        height: height,
+        child: TextFormField(
+          initialValue: initial,
+          style: TextStyle(color: fieldFg, fontSize: 13),
+          decoration: InputDecoration(
+            isDense: true,
+            labelText: label.isEmpty ? null : label,
+            hintText: placeholder,
+            filled: true,
+            fillColor: fieldBg,
+            contentPadding: const EdgeInsets.symmetric(
+              horizontal: 8,
+              vertical: 6,
+            ),
+            border: const OutlineInputBorder(),
+          ),
+          onFieldSubmitted: (value) => widget.control.triggerEvent(
+            'toolbar_input',
+            jsonEncode({'key': key, 'value': value}),
+          ),
+        ),
+      );
+      fields.add(
+        Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 3, vertical: 3),
+          child: input,
+        ),
+      );
+    }
+    final completionWidgets = showCompletion
+        ? [
+            for (final label in completions)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 3),
+                child: ActionChip(
+                  label: Text(
+                    label,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                  onPressed: () => _acceptCompletion(label),
                 ),
               ),
-            ],
-          ),
+          ]
+        : const <Widget>[];
+    final exit = showExit
+        ? IconButton(
+            tooltip: 'Hide toolbar',
+            padding: EdgeInsets.zero,
+            constraints: BoxConstraints.tightFor(
+              width: buttonSize,
+              height: toolbarHeight,
+            ),
+            onPressed: () => setState(() => _toolbarDismissed = true),
+            icon: Icon(Icons.keyboard_hide, color: fg, size: buttonSize * 0.5),
+          )
+        : null;
+    return Material(
+      color: bg,
+      child: SizedBox(
+        height: toolbarHeight,
+        child: Row(
+          children: [
+            if (exit != null && exitPosition == 'left') exit,
+            if (arrowPosition == 'left') ...arrows,
+            if (pad)
+              SizedBox(
+                width: buttonSize,
+                child: _CursorPad(
+                  color: fg,
+                  onStep: _step,
+                  width: buttonSize,
+                  height: toolbarHeight,
+                ),
+              ),
+            Expanded(
+              child: ListView(
+                scrollDirection: Axis.horizontal,
+                children: [...buttons, ...fields, ...completionWidgets],
+              ),
+            ),
+            if (arrowPosition != 'left') ...arrows,
+            if (exit != null && exitPosition != 'left') exit,
+          ],
         ),
       ),
     );
   }
 
+  Brightness get _hostBrightness => hostBrightness(context);
+
   @override
-  Widget build(BuildContext context) {
+  // LayoutControl stays outermost: it may return Expanded/Positioned, which
+  // must not be separated from the parent Flex/Stack by render widgets.
+  Widget build(BuildContext context) => LayoutControl(
+        control: widget.control,
+        child: EditorMaterialScope(child: Builder(builder: _buildEditor)),
+      );
+
+  Widget _buildEditor(BuildContext context) {
     final control = widget.control;
 
     // Value changed from Python -> update the editor.
@@ -1121,8 +1397,8 @@ class _FletEditorControlState extends State<FletEditorControl>
     final bool rxFoldIndent = control.getBool("fold_by_indent", false)!;
 
     final sig = widget.regexMode
-        ? "$enabled|$showErrors|$folding|$rxRules|$rxErrs|$rxFolds|$rxErrColor|$rxWavy|$rxFoldIndent"
-        : "$enabled|$showErrors|$folding|$languageJson";
+        ? "$enabled|$showErrors|$folding|$rxRules|$rxErrs|$rxFolds|$rxErrColor|$rxWavy|$rxFoldIndent|${control.getString("error_display_mode", "underline")}|${control.getString("error_background_color", "#55F44747")}"
+        : "$enabled|$showErrors|$folding|$languageJson|${control.getString("error_display_mode", "underline")}|${control.getString("error_background_color", "#55F44747")}";
 
     if (sig != _sig) {
       _sig = sig;
@@ -1139,8 +1415,19 @@ class _FletEditorControlState extends State<FletEditorControl>
           wavy: rxWavy,
           foldByIndent: rxFoldIndent,
         );
+        final lineBackground =
+            control.getString("error_display_mode", "underline") ==
+                "line_background";
+        final errorBackground =
+            parseHexColor(control.getString("error_background_color")) ??
+                const Color(0x55F44747);
         hl = (enabled && spec.hasHighlighting)
-            ? RegexHighlighter(spec, showErrors: showErrors)
+            ? RegexHighlighter(
+                spec,
+                showErrors: showErrors,
+                lineErrorBackground: lineBackground,
+                errorBackgroundColor: errorBackground,
+              )
             : null;
         folds = spec.folds;
         byIndent = spec.foldByIndent;
@@ -1150,8 +1437,19 @@ class _FletEditorControlState extends State<FletEditorControl>
           _language = _parseLanguage(languageJson);
         }
         final lang = _language;
+        final lineBackground =
+            control.getString("error_display_mode", "underline") ==
+                "line_background";
+        final errorBackground =
+            parseHexColor(control.getString("error_background_color")) ??
+                const Color(0x55F44747);
         hl = (enabled && lang != null)
-            ? LineHighlighter(lang, showErrors: showErrors)
+            ? LineHighlighter(
+                lang,
+                showErrors: showErrors,
+                lineErrorBackground: lineBackground,
+                errorBackgroundColor: errorBackground,
+              )
             : null;
         folds = lang?.folds ?? const [];
         byIndent = lang?.foldByIndent ?? false;
@@ -1178,15 +1476,18 @@ class _FletEditorControlState extends State<FletEditorControl>
     final wrap = control.getBool("wrap", false)!;
     final readOnly = control.getBool("read_only", false)!;
     final showFold = _showFoldIndicator;
-    final requestedTailPadding =
-        control.getDouble("horizontal_scroll_padding", 0.0)!;
+    final requestedTailPadding = control.getDouble(
+      "horizontal_scroll_padding",
+      0.0,
+    )!;
     final tailPadding = requestedTailPadding.isFinite
         ? math.max(0.0, requestedTailPadding).toDouble()
         : 0.0;
 
     // ---- mobile options (null = automatic by platform) ----
     final mobile = _isMobilePlatform;
-    final showBar = control.getBool("mobile_controls") ?? mobile;
+    final showBar =
+        (control.getBool("mobile_controls") ?? mobile) && !_toolbarDismissed;
     final showPad = control.getBool("cursor_pad") ?? mobile;
     final showMag = control.getBool("magnifier") ?? mobile;
     final magSize = control.getDouble("magnifier_size", 110.0)!;
@@ -1196,6 +1497,20 @@ class _FletEditorControlState extends State<FletEditorControl>
     final items = itemsRaw is List
         ? [for (final i in itemsRaw) i.toString()]
         : _defaultToolbar;
+    final arrowsRaw = control.get("toolbar_arrow_items");
+    final arrowItems = arrowsRaw is List
+        ? [for (final i in arrowsRaw) i.toString()]
+        : const <String>["up", "down"];
+    final inputRaw = control.get("toolbar_inputs");
+    final toolbarInputs = inputRaw is List ? inputRaw : const <dynamic>[];
+    final toolbarButtonSize =
+        (control.getDouble("toolbar_button_size", 44.0) ?? 44.0)
+            .clamp(28.0, 80.0)
+            .toDouble();
+    final toolbarHeight = (control.getDouble("toolbar_height", 44.0) ?? 44.0)
+        .clamp(32.0, 120.0)
+        .toDouble();
+    final toolbarAutocomplete = control.getBool("toolbar_autocomplete", false)!;
     final scrollMode = control.getString("scroll_mode", "editor_first")!;
     final showMenu = mobile && control.getBool("selection_menu", true)!;
 
@@ -1219,20 +1534,35 @@ class _FletEditorControlState extends State<FletEditorControl>
       ),
       indicatorBuilder: (lineNumbers || showFold)
           ? (context, editingController, chunkController, notifier) {
-              return Row(
-                children: [
-                  if (lineNumbers)
-                    DefaultCodeLineNumber(
-                      controller: editingController,
-                      notifier: notifier,
-                    ),
-                  if (showFold)
-                    DefaultCodeChunkIndicator(
-                      width: 20,
-                      controller: chunkController,
-                      notifier: notifier,
-                    ),
-                ],
+              final lineMode =
+                  control.getString("error_display_mode", "underline") ==
+                      "line_background";
+              final errorLines = lineMode
+                  ? (_highlighter?.errorLineIndexes(
+                        editingController.codeLines,
+                      ) ??
+                      const <int>{})
+                  : const <int>{};
+              final errorBg =
+                  parseHexColor(control.getString("error_background_color")) ??
+                      const Color(0x55F44747);
+              return CustomPaint(
+                painter: _ErrorLineGutterPainter(notifier, errorLines, errorBg),
+                child: Row(
+                  children: [
+                    if (lineNumbers)
+                      DefaultCodeLineNumber(
+                        controller: editingController,
+                        notifier: notifier,
+                      ),
+                    if (showFold)
+                      DefaultCodeChunkIndicator(
+                        width: 20,
+                        controller: chunkController,
+                        notifier: notifier,
+                      ),
+                  ],
+                ),
               );
             }
           : null,
@@ -1281,7 +1611,7 @@ class _FletEditorControlState extends State<FletEditorControl>
     // Desktop keeps its compact inline completion row. On mobile the same
     // candidates are rendered in a root overlay above the software keyboard.
     final completions = _completionCandidates();
-    if (!_isMobilePlatform && completions.isNotEmpty) {
+    if (!_isMobilePlatform && completions.isNotEmpty && !toolbarAutocomplete) {
       final scheme = Theme.of(context).colorScheme;
       final suggestions = Material(
         color: scheme.surfaceContainerHighest,
@@ -1322,13 +1652,35 @@ class _FletEditorControlState extends State<FletEditorControl>
     Widget body = core;
     if (showBar) {
       final scheme = Theme.of(context).colorScheme;
+      final barBg =
+          parseHexColor(control.getString("toolbar_background_color")) ??
+              (bgColor == null
+                  ? scheme.surfaceContainerHighest
+                  : Color.alphaBlend(Colors.white12, bgColor));
+      final barFg =
+          parseHexColor(control.getString("toolbar_foreground_color")) ??
+              textColor ??
+              scheme.onSurface;
       final bar = _buildToolbar(
         items: items,
+        arrowItems: arrowItems,
+        arrowPosition:
+            control.getString("toolbar_arrow_position", "right") == "left"
+                ? "left"
+                : "right",
+        inputs: toolbarInputs,
+        completions: completions,
+        showCompletion: toolbarAutocomplete,
         pad: showPad,
-        bg: bgColor == null
-            ? scheme.surfaceContainerHighest
-            : Color.alphaBlend(Colors.white12, bgColor),
-        fg: textColor ?? scheme.onSurface,
+        showExit: control.getBool("toolbar_exit_button", false)!,
+        exitPosition:
+            control.getString("toolbar_exit_position", "right") == "left"
+                ? "left"
+                : "right",
+        buttonSize: toolbarButtonSize,
+        toolbarHeight: toolbarHeight,
+        bg: barBg,
+        fg: barFg,
       );
       body = Column(
         mainAxisSize: heightFromLines ? MainAxisSize.min : MainAxisSize.max,
@@ -1336,6 +1688,31 @@ class _FletEditorControlState extends State<FletEditorControl>
           if (barOnTop) bar,
           heightFromLines ? core : Expanded(child: core),
           if (!barOnTop) bar,
+        ],
+      );
+    }
+
+    if (_toolbarDismissed && (control.getBool("mobile_controls") ?? mobile)) {
+      final edgeRight =
+          control.getString("toolbar_exit_position", "right") != "left";
+      body = Stack(
+        children: [
+          body,
+          Positioned(
+            right: edgeRight ? 0 : null,
+            left: edgeRight ? null : 0,
+            bottom: control.getString("toolbar_position", "bottom") == "top"
+                ? null
+                : 0,
+            top: control.getString("toolbar_position", "bottom") == "top"
+                ? 0
+                : null,
+            child: IconButton(
+              tooltip: 'Show toolbar',
+              onPressed: () => setState(() => _toolbarDismissed = false),
+              icon: const Icon(Icons.keyboard_alt_outlined),
+            ),
+          ),
         ],
       );
     }
@@ -1374,10 +1751,7 @@ class _FletEditorControlState extends State<FletEditorControl>
         : 0.0;
     _keyboardInset = keyboardInset;
     _scheduleCompletionOverlaySync();
-    return LayoutControl(
-      control: control,
-      child: body,
-    );
+    return body;
   }
 }
 
@@ -1386,7 +1760,14 @@ class _FletEditorControlState extends State<FletEditorControl>
 class _CursorPad extends StatefulWidget {
   final Color color;
   final void Function(AxisDirection) onStep;
-  const _CursorPad({required this.color, required this.onStep});
+  final double width;
+  final double height;
+  const _CursorPad({
+    required this.color,
+    required this.onStep,
+    required this.width,
+    required this.height,
+  });
 
   @override
   State<_CursorPad> createState() => _CursorPadState();
@@ -1421,12 +1802,14 @@ class _CursorPadState extends State<_CursorPad> {
       },
       onPanUpdate: _update,
       child: Container(
-        width: 84,
-        height: 36,
-        margin: const EdgeInsets.symmetric(horizontal: 6),
+        width: widget.width,
+        height: widget.height,
+        margin: const EdgeInsets.symmetric(horizontal: 3),
         decoration: BoxDecoration(
           color: widget.color.withValues(alpha: 0.12),
-          borderRadius: BorderRadius.circular(18),
+          borderRadius: BorderRadius.circular(
+            math.min(widget.width, widget.height) / 2,
+          ),
         ),
         child: Icon(Icons.open_with, size: 20, color: widget.color),
       ),

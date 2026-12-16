@@ -4,10 +4,10 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "flet-code-editor-dsl"
-version = "0.4.0"
+version = "0.4.1"
 description = "Flet code editors with syntax highlighting: EditorTokens (tokenizer) and EditorRegex (regex)"
 requires-python = ">=3.10"
-dependencies = ["flet>=0.85.2"]
+dependencies = ["flet>=0.85.2,<2"]
 readme = "README.md"
 license = "Apache-2.0"
 authors = [{ name = "obgwew" }]
@@ -15,8 +15,12 @@ authors = [{ name = "obgwew" }]
 [project.urls]
 Homepage = "https://github.com/obgwew/flet-code-editor-dsl"
 
+[tool.setuptools]
+include-package-data = false
+
 [tool.setuptools.packages.find]
 where = ["src"]
+exclude = ["flutter.flet_code_editor_dsl.test*"]
 
 # The Flutter extension must travel with the Python package;
 # `flet build` looks for it in the installed `flutter/` package.
