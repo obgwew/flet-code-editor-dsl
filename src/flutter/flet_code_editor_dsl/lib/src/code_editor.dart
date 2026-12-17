@@ -22,7 +22,6 @@ import 'package:flet/flet.dart';
 import 'package:re_editor/re_editor.dart';
 
 import 'completion.dart';
-import 'material_compat.dart';
 import 'regex_highlighter.dart';
 import 'tokenizer.dart';
 
@@ -303,9 +302,8 @@ class _FletEditorControlState extends State<FletEditorControl>
   String _propValue = "";
   String _lastSent = "";
   String _previousEditorText = "";
+  bool _insertingAutoBracket = false;
   final Map<String, int> _recentSuggestions = <String, int>{};
-  // Auto-inserted closers not yet typed over: (line, text from closer to EOL).
-  final List<(int, String)> _autoClosed = [];
 
   // Language / feature state.
   String _sig = "";
@@ -340,21 +338,6 @@ class _FletEditorControlState extends State<FletEditorControl>
     required VoidCallback onDismiss,
     required VoidCallback onRefresh,
   }) {
-    // Built in an overlay, outside the editor's own Material scope.
-    return EditorMaterialScope(
-      brightness: _hostBrightness,
-      child: Builder(
-        builder: (context) => _menuItems(context, anchors, controller, onDismiss),
-      ),
-    );
-  }
-
-  Widget _menuItems(
-    BuildContext context,
-    TextSelectionToolbarAnchors anchors,
-    CodeLineEditingController controller,
-    VoidCallback onDismiss,
-  ) {
     final readOnly = widget.control.getBool("read_only", false)!;
     final raw = widget.control.get("selection_menu_items");
     final ids = raw is List
@@ -514,18 +497,15 @@ class _FletEditorControlState extends State<FletEditorControl>
       final overlay = Overlay.maybeOf(context, rootOverlay: true);
       if (overlay == null) return;
       final entry = OverlayEntry(
-        builder: (_) {
+        builder: (overlayContext) {
           final words = _completionCandidates();
           if (words.isEmpty) return const SizedBox.shrink();
+          final theme = Theme.of(overlayContext);
           return Positioned(
             left: 0,
             right: 0,
             bottom: _keyboardInset,
-            child: EditorMaterialScope(
-              brightness: _hostBrightness,
-              child: Builder(builder: (overlayContext) {
-                final theme = Theme.of(overlayContext);
-                return SafeArea(
+            child: SafeArea(
               left: false,
               right: false,
               top: false,
@@ -571,8 +551,6 @@ class _FletEditorControlState extends State<FletEditorControl>
                   ),
                 ),
               ),
-            );
-              }),
             ),
           );
         },
@@ -718,7 +696,8 @@ class _FletEditorControlState extends State<FletEditorControl>
     final text = _controller.text;
     final previousText = _previousEditorText;
     _previousEditorText = text;
-    if (widget.control.getBool("auto_brackets", false)!) {
+    if (!_insertingAutoBracket &&
+        widget.control.getBool("auto_brackets", false)!) {
       _insertAutoBracket(previousText, text);
     }
     if (widget.control.getBool("autocomplete", true)!) {
@@ -731,12 +710,9 @@ class _FletEditorControlState extends State<FletEditorControl>
         if (offset > 0 &&
             (line[offset - 1] == ' ' || line[offset - 1] == '\t')) {
           final left = line.substring(0, offset - 1).trimRight();
-          final word = completionPrefixAt(
-            left,
-            left.length,
-            extra: _identifierExtra,
-          );
-          if (word.isNotEmpty &&
+          final word =
+              RegExp(r'[A-Za-z_][A-Za-z0-9_]*$').firstMatch(left)?.group(0);
+          if (word != null &&
               widget.control.getBool("remember_suggestions", true)!) {
             _recentSuggestions[word] = (_recentSuggestions[word] ?? 0) + 1;
           }
@@ -771,28 +747,6 @@ class _FletEditorControlState extends State<FletEditorControl>
     for (var prior = 0; prior < index; prior++) {
       globalOffset += _controller.codeLines[prior].text.length + 1;
     }
-    if (currentText.length == previousText.length + 1 &&
-        offset > 0 &&
-        offset < line.length) {
-      final typed = line[offset - 1];
-      final pending = (index, line.substring(offset));
-      if (isAutoCloser(typed) &&
-          line[offset] == typed &&
-          _autoClosed.isNotEmpty &&
-          _autoClosed.last == pending) {
-        _autoClosed.removeLast();
-        _controller.replaceSelection(
-          "",
-          CodeLineSelection(
-            baseIndex: index,
-            baseOffset: offset,
-            extentIndex: index,
-            extentOffset: offset + 1,
-          ),
-        );
-        return;
-      }
-    }
     final closer = autoBracketCloser(
       previousText: previousText,
       currentText: currentText,
@@ -800,27 +754,19 @@ class _FletEditorControlState extends State<FletEditorControl>
     );
     if (closer == null) return;
     if (offset < line.length && line[offset] == closer) return;
-    _controller.replaceSelection(
-      closer,
-      CodeLineSelection.collapsed(index: index, offset: offset),
-    );
-    _controller.selection = CodeLineSelection.collapsed(
-      index: index,
-      offset: offset,
-    );
-    if (_autoClosed.length >= 50) _autoClosed.removeAt(0);
-    _autoClosed.add((index, _controller.codeLines[index].text.substring(offset)));
-  }
-
-  // identifier_extra of the language, minus the autocomplete trigger.
-  String get _identifierExtra {
-    final codes = widget.regexMode ? null : _language?.identExtra;
-    if (codes == null || codes.isEmpty) return "";
-    final trigger = widget.control.getString("autocomplete_trigger", "")!;
-    return String.fromCharCodes(codes)
-        .split("")
-        .where((c) => !trigger.contains(c))
-        .join();
+    _insertingAutoBracket = true;
+    try {
+      _controller.replaceSelection(
+        closer,
+        CodeLineSelection.collapsed(index: index, offset: offset),
+      );
+      _controller.selection = CodeLineSelection.collapsed(
+        index: index,
+        offset: offset,
+      );
+    } finally {
+      _insertingAutoBracket = false;
+    }
   }
 
   String _completionPrefix() {
@@ -830,7 +776,7 @@ class _FletEditorControlState extends State<FletEditorControl>
         s.extentIndex >= _controller.codeLines.length) return "";
     final line = _controller.codeLines[s.extentIndex].text;
     final end = s.extentOffset.clamp(0, line.length).toInt();
-    return completionPrefixAt(line, end, extra: _identifierExtra);
+    return completionPrefixAt(line, end);
   }
 
   bool _completionHasTrigger(String trigger) {
@@ -853,8 +799,7 @@ class _FletEditorControlState extends State<FletEditorControl>
   }
 
   List<String> _completionCandidates() {
-    if (!widget.control.getBool("autocomplete", true)! ||
-        widget.control.getBool("read_only", false)!) return const [];
+    if (!widget.control.getBool("autocomplete", true)!) return const [];
     final prefix = _completionPrefix();
     final trigger = widget.control.getString("autocomplete_trigger", "")!;
     final hasTrigger = trigger.isNotEmpty && _completionHasTrigger(trigger);
@@ -895,7 +840,6 @@ class _FletEditorControlState extends State<FletEditorControl>
   }
 
   void _acceptCompletion(String word) {
-    if (widget.control.getBool("read_only", false)!) return;
     final selection = _controller.selection;
     final index = selection.extentIndex;
     if (!selection.isCollapsed ||
@@ -905,7 +849,7 @@ class _FletEditorControlState extends State<FletEditorControl>
     }
     final line = _controller.codeLines[index].text;
     final end = selection.extentOffset.clamp(0, line.length).toInt();
-    final prefix = completionPrefixAt(line, end, extra: _identifierExtra);
+    final prefix = completionPrefixAt(line, end);
     if (prefix.isEmpty) return;
 
     final trigger = widget.control.getString("autocomplete_trigger", "")!;
@@ -1006,7 +950,6 @@ class _FletEditorControlState extends State<FletEditorControl>
   Future<void> _paste() async {
     if (widget.control.getBool("read_only", false)!) return;
     final data = await Clipboard.getData(Clipboard.kTextPlain);
-    if (!mounted) return;
     var t = data?.text;
     if (t == null || t.isEmpty) return;
     t = t
@@ -1353,17 +1296,8 @@ class _FletEditorControlState extends State<FletEditorControl>
     );
   }
 
-  Brightness get _hostBrightness => hostBrightness(context);
-
   @override
-  // LayoutControl stays outermost: it may return Expanded/Positioned, which
-  // must not be separated from the parent Flex/Stack by render widgets.
-  Widget build(BuildContext context) => LayoutControl(
-        control: widget.control,
-        child: EditorMaterialScope(child: Builder(builder: _buildEditor)),
-      );
-
-  Widget _buildEditor(BuildContext context) {
+  Widget build(BuildContext context) {
     final control = widget.control;
 
     // Value changed from Python -> update the editor.
@@ -1751,7 +1685,7 @@ class _FletEditorControlState extends State<FletEditorControl>
         : 0.0;
     _keyboardInset = keyboardInset;
     _scheduleCompletionOverlaySync();
-    return body;
+    return LayoutControl(control: control, child: body);
   }
 }
 

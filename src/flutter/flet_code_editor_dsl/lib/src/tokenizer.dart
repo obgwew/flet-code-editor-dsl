@@ -317,11 +317,7 @@ class CodeLanguage {
     var seg = segStart;
     final esc = r.escape;
     while (i < n) {
-      // When the escape equals the closer (SQL: 'it''s'), only a doubled
-      // closer is an escape; a single one ends the string.
-      if (esc != null &&
-          line.startsWith(esc, i) &&
-          (esc != r.close || line.startsWith(r.close, i + esc.length))) {
+      if (esc != null && line.startsWith(esc, i)) {
         add(seg, i, cString);
         final end = (i + esc.length + 1) > n ? n : (i + esc.length + 1);
         add(i, end, cEscape ?? cString);
@@ -736,7 +732,12 @@ class LineHighlighter implements CodeHighlighter {
     for (final t in toks) {
       final base = t.color == null ? null : language.styleFor(t.color!);
       if (errs.isEmpty) {
-        out.add(TextSpan(text: text.substring(t.start, t.end), style: base));
+        final style = lineErrorBackground
+            ? (base ?? const TextStyle()).copyWith(
+                backgroundColor: errorBackgroundColor,
+              )
+            : base;
+        out.add(TextSpan(text: text.substring(t.start, t.end), style: style));
         continue;
       }
       final cuts = <int>{t.start, t.end};

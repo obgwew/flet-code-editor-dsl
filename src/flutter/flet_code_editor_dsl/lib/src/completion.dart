@@ -3,26 +3,13 @@
 /// The trigger is deliberately separate from the command word. With a `$`
 /// trigger, the cursor must be after at least one identifier character in a
 /// word immediately preceded by `$`; a bare `$` never opens the list.
-/// Letters of any script (Arabic included) count. [extra] holds the language's
-/// `identifier_extra` characters.
-String completionPrefixAt(String line, int offset, {String extra = ''}) {
+String completionPrefixAt(String line, int offset) {
   if (offset < 0 || offset > line.length) return '';
-  final more = extra.split('').map(_escapeInClass).join();
-  return RegExp(
-        '[\\p{L}_$more][\\p{L}\\p{M}\\p{N}_$more]*\$',
-        unicode: true,
-      ).firstMatch(line.substring(0, offset))?.group(0) ??
+  return RegExp(r'[A-Za-z_][A-Za-z0-9_]*$')
+          .firstMatch(line.substring(0, offset))
+          ?.group(0) ??
       '';
 }
-
-// In unicode mode only syntax characters may be backslash-escaped.
-String _escapeInClass(String c) =>
-    r'\^$.*+?()[]{}|/-'.contains(c) ? '\\$c' : c;
-
-final RegExp _wordChar = RegExp(r'[\p{L}\p{M}\p{N}_]', unicode: true);
-
-/// True for characters that may be typed over an auto-inserted closer.
-bool isAutoCloser(String char) => const {')', ']', '}', '"', "'"}.contains(char);
 
 bool completionHasTriggerAt({
   required String line,
@@ -106,12 +93,5 @@ String? autoBracketCloser({
     '"': '"',
     "'": "'"
   };
-  final typed = currentText[index];
-  // An apostrophe inside a word (don't) is not an opening quote.
-  if ((typed == '"' || typed == "'") &&
-      index > 0 &&
-      _wordChar.hasMatch(currentText[index - 1])) {
-    return null;
-  }
-  return pairs[typed];
+  return pairs[currentText[index]];
 }

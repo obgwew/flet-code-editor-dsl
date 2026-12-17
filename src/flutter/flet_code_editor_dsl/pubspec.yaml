@@ -10,7 +10,7 @@ environment:
 dependencies:
   re_editor:
     path: vendor/re_editor
-  flet: ">=0.85.2 <2.0.0"
+  flet: ^0.85.2
   flutter:
     sdk: flutter
 

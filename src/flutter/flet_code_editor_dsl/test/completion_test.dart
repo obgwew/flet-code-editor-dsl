@@ -7,36 +7,6 @@ import '../lib/src/regex_highlighter.dart';
 import '../lib/src/tokenizer.dart';
 
 void main() {
-  group('regression fixes', () {
-    test('completion prefix accepts any script and identifier_extra', () {
-      expect(completionPrefixAt('مرح', 3), 'مرح');
-      expect(completionPrefixAt('café', 4), 'café');
-      expect(completionPrefixAt('، مرح', 5), 'مرح');
-      expect(completionPrefixAt('a my-wo', 7, extra: '-'), 'my-wo');
-      expect(completionPrefixAt('a my-wo', 7), 'wo');
-    });
-
-    test('an apostrophe inside a word is not paired', () {
-      expect(
-          autoBracketCloser(previousText: 'don', currentText: "don'", caret: 4),
-          isNull);
-      expect(autoBracketCloser(previousText: '', currentText: "'", caret: 1),
-          "'");
-    });
-
-    test('a doubled closer is an escape only when doubled', () {
-      final language = CodeLanguage.fromJson({
-        'strings': [
-          {'open': "'", 'escape': "'"}
-        ],
-        'errors': <String, dynamic>{},
-      });
-      expect(language.lexLine("'ab' x", 0).errors, isEmpty);
-      expect(language.lexLine("'it''s' x", 0).errors, isEmpty);
-      expect(language.lexLine("'open", 0).errors, isNotEmpty);
-    });
-  });
-
   group('automatic bracket pairing', () {
     test('pairs one newly typed opener, not pasted or replaced text', () {
       expect(autoBracketCloser(previousText: 'x', currentText: 'x(', caret: 2),

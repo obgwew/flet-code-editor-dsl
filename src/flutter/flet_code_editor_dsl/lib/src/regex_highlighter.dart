@@ -211,7 +211,12 @@ class RegexHighlighter implements CodeHighlighter {
     for (final t in l.tokens) {
       final base = t.color == null ? null : _style(t.color!);
       if (errs.isEmpty) {
-        out.add(TextSpan(text: text.substring(t.start, t.end), style: base));
+        final style = lineErrorBackground
+            ? (base ?? const TextStyle()).copyWith(
+                backgroundColor: errorBackgroundColor,
+              )
+            : base;
+        out.add(TextSpan(text: text.substring(t.start, t.end), style: style));
         continue;
       }
       final cuts = <int>{t.start, t.end};
@@ -227,11 +232,7 @@ class RegexHighlighter implements CodeHighlighter {
         out.add(
           TextSpan(
             text: text.substring(s, e),
-            style: lineErrorBackground
-                ? (base ?? const TextStyle()).copyWith(
-                    backgroundColor: errorBackgroundColor,
-                  )
-                : (bad ? _errorStyle(t.color) : base),
+            style: bad ? _errorStyle(t.color) : base,
           ),
         );
       }

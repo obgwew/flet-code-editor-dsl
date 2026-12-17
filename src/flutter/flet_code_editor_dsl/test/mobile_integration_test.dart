@@ -39,6 +39,7 @@ void main() {
     int? maxLines,
     double? height = 220.0,
     double horizontalScrollPadding = 0.0,
+    bool autoBrackets = false,
   }) {
     control = Control(
       id: id,
@@ -60,6 +61,7 @@ void main() {
         'magnifier': false,
         'selection_menu': false,
         'autocomplete': true,
+        'auto_brackets': autoBrackets,
         'autocomplete_words': suggestions,
         'autocomplete_trigger': trigger,
         'debounce_ms': 30000,
@@ -86,6 +88,73 @@ void main() {
       ),
     );
   }
+
+  testWidgets('auto brackets are strictly controlled by the option',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 700);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    Future<(String, int)> typeCharacter({
+      required String initial,
+      required String typed,
+      required bool enabled,
+      required int id,
+    }) async {
+      final editor = FletEditorControl(
+        control: createControl(
+          id: id,
+          value: initial,
+          autoBrackets: enabled,
+        ),
+        regexMode: true,
+      );
+      await tester.pumpWidget(host(editor, before: 0, after: 300));
+      await tester.pumpAndSettle();
+      final codeEditor = find.byType(CodeEditor);
+      expect(codeEditor, findsOneWidget);
+      final codeEditorWidget = tester.widget<CodeEditor>(codeEditor);
+      codeEditorWidget.controller!.selection = CodeLineSelection.collapsed(
+        index: 0,
+        offset: initial.length,
+      );
+      codeEditorWidget.controller!.replaceSelection(typed);
+      codeEditorWidget.onChanged!(codeEditorWidget.controller!.value);
+      await tester.pump();
+      final controller = tester.widget<CodeEditor>(codeEditor).controller!;
+      return (controller.text, controller.selection.extentOffset);
+    }
+
+    expect(
+      await typeCharacter(initial: '', typed: '[', enabled: false, id: 510),
+      ('[', 1),
+    );
+    for (final pair in <(String, String)>[
+      ('(', ')'),
+      ('[', ']'),
+      ('{', '}'),
+      ('"', '"'),
+      ("'", "'"),
+    ]) {
+      final (text, caret) = await typeCharacter(
+        initial: '',
+        typed: pair.$1,
+        enabled: true,
+        id: 511 + pair.$1.codeUnitAt(0),
+      );
+      expect(text, '${pair.$1}${pair.$2}', reason: 'pair $pair');
+      expect(caret, 1, reason: 'caret stays between $pair');
+    }
+    final (middleText, middleCaret) = await typeCharacter(
+      initial: 'ab',
+      typed: '(',
+      enabled: true,
+      id: 700,
+    );
+    expect(middleText, 'ab()');
+    expect(middleCaret, 3);
+  });
 
   testWidgets(
     'unlimited editor expands to its lines and the page scrolls through it',
