@@ -1,6 +1,7 @@
 import 'package:flet/flet.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:re_editor/re_editor.dart';
 
@@ -120,11 +121,44 @@ void main() {
         index: 0,
         offset: initial.length,
       );
-      codeEditorWidget.controller!.replaceSelection(typed);
-      codeEditorWidget.onChanged!(codeEditorWidget.controller!.value);
+      codeEditorWidget.focusNode!.requestFocus();
+      await tester.pump();
+      final setClient = tester.testTextInput.log.lastWhere(
+        (call) => call.method == 'TextInput.setClient',
+      );
+      final clientId = (setClient.arguments as List<dynamic>)[0] as int;
+      await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        SystemChannels.textInput.name,
+        SystemChannels.textInput.codec.encodeMethodCall(MethodCall(
+          'TextInputClient.updateEditingStateWithDeltas',
+          <dynamic>[
+            clientId,
+            <String, dynamic>{
+              'deltas': <Map<String, dynamic>>[
+                <String, dynamic>{
+                  'oldText': initial,
+                  'deltaStart': initial.length,
+                  'deltaEnd': initial.length,
+                  'deltaText': typed,
+                  'selectionBase': initial.length + typed.length,
+                  'selectionExtent': initial.length + typed.length,
+                  'selectionIsDirectional': false,
+                  'composingBase': -1,
+                  'composingExtent': -1,
+                },
+              ],
+            },
+          ],
+        )),
+        (_) {},
+      );
       await tester.pump();
       final controller = tester.widget<CodeEditor>(codeEditor).controller!;
-      return (controller.text, controller.selection.extentOffset);
+      final result = (controller.text, controller.selection.extentOffset);
+      await tester.pump(const Duration(milliseconds: 120));
+      codeEditorWidget.focusNode!.unfocus();
+      await tester.pump();
+      return result;
     }
 
     expect(
