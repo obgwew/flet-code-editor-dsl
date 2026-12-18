@@ -75,7 +75,19 @@ class CompletionEntry {
   const CompletionEntry(this.label, this.insertText);
 }
 
+final RegExp _autoBracketWordChar = RegExp(r'[\p{L}\p{N}_]', unicode: true);
+
+const Map<String, String> _autoBracketPairs = <String, String>{
+  '(': ')',
+  '[': ']',
+  '{': '}',
+  '"': '"',
+  "'": "'",
+};
+
 /// Return a closer only when exactly one supported opener was just typed.
+///
+/// A quote typed directly after a letter/digit (`don't`) is not an opener.
 String? autoBracketCloser({
   required String previousText,
   required String currentText,
@@ -86,12 +98,43 @@ String? autoBracketCloser({
       caret > currentText.length) return null;
   final index = caret - 1;
   if (previousText != currentText.replaceRange(index, caret, '')) return null;
-  const pairs = <String, String>{
-    '(': ')',
-    '[': ']',
-    '{': '}',
-    '"': '"',
-    "'": "'"
-  };
-  return pairs[currentText[index]];
+  final typed = currentText[index];
+  if ((typed == '"' || typed == "'") &&
+      index > 0 &&
+      _autoBracketWordChar.hasMatch(currentText[index - 1])) return null;
+  return _autoBracketPairs[typed];
+}
+
+/// True when a closing char was just typed and the same char already follows
+/// the caret: the existing closer is kept and the caret just moves past it.
+bool autoBracketShouldSkip({
+  required String previousText,
+  required String currentText,
+  required int caret,
+}) {
+  if (currentText.length != previousText.length + 1 ||
+      caret <= 0 ||
+      caret >= currentText.length) return false;
+  final index = caret - 1;
+  if (previousText != currentText.replaceRange(index, caret, '')) return false;
+  final typed = currentText[index];
+  const closers = <String>{')', ']', '}', '"', "'"};
+  return closers.contains(typed) && currentText[caret] == typed;
+}
+
+/// True when Backspace removed an opener whose matching closer now sits
+/// directly after the caret, so the pair should disappear together.
+bool autoBracketPairDeleted({
+  required String previousText,
+  required String currentText,
+  required int caret,
+}) {
+  if (currentText.length != previousText.length - 1 ||
+      caret < 0 ||
+      caret >= currentText.length) return false;
+  final opener = previousText[caret];
+  final closer = _autoBracketPairs[opener];
+  if (closer == null || currentText[caret] != closer) return false;
+  return previousText ==
+      currentText.substring(0, caret) + opener + currentText.substring(caret);
 }

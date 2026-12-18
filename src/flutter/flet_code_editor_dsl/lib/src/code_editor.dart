@@ -747,6 +747,47 @@ class _FletEditorControlState extends State<FletEditorControl>
     for (var prior = 0; prior < index; prior++) {
       globalOffset += _controller.codeLines[prior].text.length + 1;
     }
+
+    void edit(String replacement, int from, int to) {
+      _insertingAutoBracket = true;
+      try {
+        _controller.replaceSelection(
+          replacement,
+          CodeLineSelection(
+            baseIndex: index,
+            baseOffset: from,
+            extentIndex: index,
+            extentOffset: to,
+          ),
+        );
+        _controller.selection = CodeLineSelection.collapsed(
+          index: index,
+          offset: offset,
+        );
+      } finally {
+        _insertingAutoBracket = false;
+      }
+    }
+
+    // 1) Overtype: a closer was typed while the same closer is already next.
+    if (autoBracketShouldSkip(
+      previousText: previousText,
+      currentText: currentText,
+      caret: globalOffset,
+    )) {
+      edit('', offset, offset + 1);
+      return;
+    }
+    // 2) Backspace removed an opener: remove its closer too.
+    if (autoBracketPairDeleted(
+      previousText: previousText,
+      currentText: currentText,
+      caret: globalOffset,
+    )) {
+      edit('', offset, offset + 1);
+      return;
+    }
+    // 3) An opener was typed: insert its closer.
     final closer = autoBracketCloser(
       previousText: previousText,
       currentText: currentText,
@@ -754,19 +795,7 @@ class _FletEditorControlState extends State<FletEditorControl>
     );
     if (closer == null) return;
     if (offset < line.length && line[offset] == closer) return;
-    _insertingAutoBracket = true;
-    try {
-      _controller.replaceSelection(
-        closer,
-        CodeLineSelection.collapsed(index: index, offset: offset),
-      );
-      _controller.selection = CodeLineSelection.collapsed(
-        index: index,
-        offset: offset,
-      );
-    } finally {
-      _insertingAutoBracket = false;
-    }
+    edit(closer, offset, offset);
   }
 
   String _completionPrefix() {
@@ -1448,6 +1477,8 @@ class _FletEditorControlState extends State<FletEditorControl>
     final scrollMode = control.getString("scroll_mode", "editor_first")!;
     final showMenu = mobile && control.getBool("selection_menu", true)!;
 
+    // Uncomment to verify which build is running:
+    // debugPrint('auto_brackets=${control.getBool("auto_brackets", false)}');
     Widget editor = CodeEditor(
       key: ValueKey("editor_$_epoch"),
       controller: _controller,
