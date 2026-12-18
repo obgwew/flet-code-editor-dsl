@@ -115,6 +115,7 @@ void main() {
       final codeEditor = find.byType(CodeEditor);
       expect(codeEditor, findsOneWidget);
       final codeEditorWidget = tester.widget<CodeEditor>(codeEditor);
+      expect(codeEditorWidget.autocompleteSymbols, isFalse);
       codeEditorWidget.controller!.selection = CodeLineSelection.collapsed(
         index: 0,
         offset: initial.length,

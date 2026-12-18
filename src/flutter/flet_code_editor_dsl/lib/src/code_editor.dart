@@ -1456,6 +1456,9 @@ class _FletEditorControlState extends State<FletEditorControl>
       scrollController: _editorScrollController,
       readOnly: readOnly,
       wordWrap: wrap,
+      // re_editor enables symbol pairing by default; leave pairing exclusively
+      // to this control's auto_brackets option so disabling it really disables it.
+      autocompleteSymbols: false,
       padding: EdgeInsets.fromLTRB(4, 4, 4 + tailPadding, 4),
       onChanged: _handleChanged,
       toolbarController: showMenu ? _menuController : null,
